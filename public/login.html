@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>OpenClaw | 终端准入</title>
+    <style>
+        body { background: #0b1423; color: #fff; font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+        .login-box { background: rgba(16, 22, 35, 0.95); padding: 40px; border-radius: 8px; border: 1px solid #00ffcc; width: 320px; box-shadow: 0 0 20px rgba(0,255,204,0.3); }
+        h2 { text-align: center; color: #00ffcc; margin-bottom: 30px; letter-spacing: 2px; }
+        input { width: 100%; padding: 12px; margin-bottom: 20px; background: #1a2333; border: 1px solid #333; color: #fff; border-radius: 4px; box-sizing: border-box; }
+        button { width: 100%; padding: 12px; background: #00ffcc; border: none; color: #000; font-weight: bold; cursor: pointer; border-radius: 4px; }
+        .switch-btn { text-align: center; margin-top: 20px; font-size: 12px; color: #888; cursor: pointer; }
+        .switch-btn b { color: #00ffcc; }
+    </style>
+</head>
+<body>
+    <div class="login-box">
+        <h2 id="title">QUANT LOGIN</h2>
+        <input type="text" id="username" placeholder="识别码 (用户名)">
+        <input type="password" id="password" placeholder="安全密钥 (密码)">
+        <button id="mainBtn" onclick="handleSubmit()">进入座舱</button>
+        <div class="switch-btn" id="switchLink" onclick="toggleMode()">没有权限？<b>提交准入申请</b></div>
+    </div>
+    <script>
+        let isReg = false;
+        function toggleMode() {
+            isReg = !isReg;
+            document.getElementById('title').innerText = isReg ? 'ACCESS APPLY' : 'QUANT LOGIN';
+            document.getElementById('mainBtn').innerText = isReg ? '提交申请' : '进入座舱';
+            document.getElementById('switchLink').innerHTML = isReg ? '已有账号？<b>返回登录</b>' : '没有权限？<b>提交准入申请</b>';
+        }
+        async function handleSubmit() {
+            const u = document.getElementById('username').value;
+            const p = document.getElementById('password').value;
+            const url = isReg ? '/api/auth/register' : '/api/auth/login';
+            try {
+                const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
+                const data = await res.json();
+                if (res.ok) {
+                    if(isReg) { alert("申请已提交！请联系管理员进行审计确认。"); toggleMode(); }
+                    else window.location.href = '/index.html';
+                } else alert(data.error);
+            } catch (e) { alert("核心服务器连接失败"); }
+        }
+    </script>
+</body>
+</html>

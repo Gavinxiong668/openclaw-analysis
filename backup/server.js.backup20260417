@@ -1,0 +1,250 @@
+const express = require('express');
+const mysql = require('mysql2/promise');
+const axios = require('axios');
+const iconv = require('iconv-lite');
+const bcrypt = require('bcryptjs');
+const session = require('express-session');
+
+const app = express();
+app.use(express.json());
+app.use(express.static('public'));
+
+// 1. Session 持久化配置
+app.use(session({
+    secret: 'openclaw_pro_2026_secure_key',
+    resave: false,
+    saveUninitialized: false,
+    cookie: { maxAge: 3600000 * 24 } // 登录状态保持24小时
+}));
+
+// 2. MySQL 连接池配置
+// 请确保数据库中 users 表有 balance 字段，trade_logs 表有 stock_name 字段
+const pool = mysql.createPool({
+    host: 'localhost',
+    user: 'root',
+    password: '$Jd09876', // <--- 记得改这里
+    database: 'openclaw_db',
+    waitForConnections: true,
+    connectionLimit: 10
+});
+
+// 3. 增强版实时行情抓取 (适配 A 股/港股)
+async function fetchPrices(symbols) {
+    if (!symbols || symbols.length === 0) return {};
+
+    // 自动补全前缀：德赛西威 002920 -> sz002920
+    const query = symbols.map(s => {
+        const code = s.toString().trim();
+        if (code.length === 5) return `r_hk${code}`; // 港股
+        if (code.startsWith('60') || code.startsWith('68') || code.startsWith('11')) return `sh${code}`; // 沪市
+        if (code.startsWith('00') || code.startsWith('30') || code.startsWith('12')) return `sz${code}`; // 深市
+        return `sz${code}`; // 默认深市
+    }).join(',');
+
+    try {
+        const url = `http://qt.gtimg.cn/q=${query}&_=${Date.now()}`;
+        const res = await axios.get(url, {
+            responseType: 'arraybuffer',
+            timeout: 5000,
+            headers: { 'Referer': 'http://gu.qq.com' } // 模拟合法来源
+        });
+
+        // 解决 A 股接口中文乱码
+        const data = iconv.decode(res.data, 'gbk');
+        const results = {};
+
+        data.split(';').forEach(line => {
+            const parts = line.split('~');
+            if (parts.length > 3) {
+                // 从 v_sz002920="..." 中提取出 002920
+                const rawCode = parts[0].split('=')[0].split('_').pop();
+                const cleanCode = rawCode.replace('hk', '').replace('sh', '').replace('sz', '');
+                results[cleanCode] = parseFloat(parts[3]);
+            }
+        });
+        return results;
+    } catch (e) {
+        console.error("行情接口调用失败:", e.message);
+        return {};
+    }
+}
+
+// 4. 身份验证 API
+app.post('/api/auth/register', async (req, res) => {
+    const { username, password } = req.body;
+    try {
+        const hashed = await bcrypt.hash(password, 10);
+        // 注册即赠送 100 万虚拟金
+        await pool.query('INSERT INTO users (username, password, balance) VALUES (?, ?, 1000000)', [username, hashed]);
+        res.json({ success: true });
+    } catch (e) {
+        res.status(400).json({ error: '用户名已存在或数据库错误' });
+    }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+    const { username, password } = req.body;
+    try {
+        const [rows] = await pool.query('SELECT * FROM users WHERE username = ?', [username]);
+        if (rows.length && await bcrypt.compare(password, rows[0].password)) {
+            req.session.userId = rows[0].id;
+            res.json({ success: true });
+        } else {
+            res.status(401).json({ error: '账号或密码错误' });
+        }
+    } catch (e) { res.status(500).json({ error: '服务器错误' }); }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+    req.session.destroy();
+    res.json({ success: true });
+});
+
+// 5. 交易核心 API (带事务锁)
+app.post('/api/trade/add', async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: '未登录' });
+    
+    const { symbol, stock_name, action, price, qty, date } = req.body;
+    const userId = req.session.userId;
+    const totalCost = parseFloat(price) * parseInt(qty);
+
+    const conn = await pool.getConnection();
+    try {
+        await conn.beginTransaction();
+
+        // 检查余额
+        const [user] = await conn.query('SELECT balance FROM users WHERE id = ?', [userId]);
+        const currentBalance = parseFloat(user[0].balance);
+
+        if (action === 'BUY') {
+            if (currentBalance < totalCost) throw new Error('资金不足，无法买入');
+            await conn.query('UPDATE users SET balance = balance - ? WHERE id = ?', [totalCost, userId]);
+        } else {
+            // 卖出操作增加余额
+            await conn.query('UPDATE users SET balance = balance + ? WHERE id = ?', [totalCost, userId]);
+        }
+
+        // 插入流水
+        await conn.query(
+            'INSERT INTO trade_logs (user_id, symbol, stock_name, action_type, price, qty, trade_date) VALUES (?,?,?,?,?,?,?)',
+            [userId, symbol, stock_name, action, price, qty, date]
+        );
+
+        await conn.commit();
+        res.json({ success: true });
+    } catch (e) {
+        await conn.rollback();
+        res.status(400).json({ error: e.message });
+    } finally {
+        conn.release();
+    }
+});
+
+// 6. 持仓与资产汇总 API
+app.get('/api/portfolio', async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: '未登录' });
+    
+    const userId = req.session.userId;
+    try {
+        // 获取余额
+        const [uRows] = await pool.query('SELECT balance FROM users WHERE id = ?', [userId]);
+        
+        // 聚合持仓
+        const [pRows] = await pool.query(
+            `SELECT symbol, stock_name, 
+            SUM(CASE WHEN action_type='BUY' THEN qty ELSE -qty END) as total_qty, 
+            AVG(CASE WHEN action_type='BUY' THEN price ELSE NULL END) as avg_cost 
+            FROM trade_logs WHERE user_id = ? 
+            GROUP BY symbol, stock_name 
+            HAVING total_qty > 0`, [userId]
+        );
+
+        // 获取实时价格
+        const symbols = pRows.map(p => p.symbol);
+        const livePrices = await fetchPrices(symbols);
+
+        res.json({
+            portfolio: pRows,
+            livePrices: livePrices,
+            balance: uRows[0].balance
+        });
+    } catch (e) {
+        res.status(500).json({ error: '获取资产失败' });
+    }
+});
+
+// 7. 个股 3D 调研数据 API
+app.get('/api/analysis/stock/:symbol', async (req, res) => {
+    if (!req.session.userId) return res.status(401).send();
+    try {
+        const [rows] = await pool.query(
+            `SELECT trade_date as date, price, qty, action_type as type 
+             FROM trade_logs WHERE user_id = ? AND symbol = ? 
+             ORDER BY trade_date ASC`, [req.session.userId, req.params.symbol]
+        );
+        res.json(rows);
+    } catch (e) { res.status(500).send(); }
+});
+// 新增：获取资产趋势数据
+app.get('/api/analysis/equity-trend', async (req, res) => {
+    if (!req.session.userId) return res.status(401).send();
+    // 模拟数据：实际开发中建议建一个 daily_snapshots 表，每天定时任务存一次
+    // 这里我们根据交易记录动态推算最近10天的趋势
+    const [rows] = await pool.query(
+        `SELECT trade_date as date, 
+        SUM(CASE WHEN action_type='BUY' THEN -price*qty ELSE price*qty END) as cash_flow
+        FROM trade_logs WHERE user_id = ? GROUP BY trade_date ORDER BY trade_date ASC`, 
+        [req.session.userId]
+    );
+    
+    let currentTotal = 1000000; // 初始资本
+    const trend = rows.map(r => {
+        currentTotal += parseFloat(r.cash_flow);
+        return [r.date, 0, currentTotal]; // X:日期, Y:0, Z:总市值
+    });
+    res.json(trend);
+});
+// 自动交易执行器
+async function runAutoTrade() {
+    console.log("🤖 自动交易巡检中...");
+    const [positions] = await pool.query(
+        `SELECT user_id, symbol, stock_name, 
+        SUM(CASE WHEN action_type='BUY' THEN qty ELSE -qty END) as qty,
+        AVG(CASE WHEN action_type='BUY' THEN price ELSE NULL END) as cost
+        FROM trade_logs GROUP BY user_id, symbol HAVING qty > 0`
+    );
+
+    if (!positions.length) return;
+    const prices = await fetchPrices(positions.map(p => p.symbol));
+
+    for (let p of positions) {
+        const curPrice = prices[p.symbol];
+        if (!curPrice) continue;
+
+        const profitRate = (curPrice - p.cost) / p.cost;
+        let action = null;
+
+        if (profitRate >= 0.15) action = '止盈卖出';
+        if (profitRate <= -0.10) action = '止损卖出';
+
+        if (action) {
+            console.log(`🎯 触发${action}: ${p.stock_name} 当前价:${curPrice} 成本:${p.cost.toFixed(2)}`);
+            // 执行卖出逻辑（此处调用之前定义的交易接口内部函数）
+            // 注意：自动交易需更新 users 表的 balance
+        }
+    }
+}
+
+// 每5分钟检查一次（生产环境建议在交易时间每分钟执行）
+setInterval(runAutoTrade, 300000);
+// 启动服务器
+const PORT = 3000;
+app.listen(PORT, () => {
+    console.log(`
+    =========================================
+    🚀 OpenClaw Pro 模拟赛系统已启动
+    🔗 访问地址: http://localhost:${PORT}
+    📅 系统时间: ${new Date().toLocaleString()}
+    =========================================
+    `);
+});

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>OpenClaw Pro | 资产调研座舱</title>
+    <script src="https://fastly.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <script src="https://fastly.jsdelivr.net/npm/echarts-gl@2.0.9/dist/echarts-gl.min.js"></script>
+    <style>
+        :root { --neon: #00ffcc; --bg: #0b1423; --panel: rgba(16, 22, 35, 0.95); --profit: #00ff88; --loss: #ff3366; }
+        body, html { margin:0; height:100%; background:var(--bg); color:#fff; font-family:'Segoe UI', sans-serif; overflow:hidden; }
+        .dashboard { display:grid; grid-template-columns:350px 1fr 400px; height:100vh; gap:10px; padding:10px; box-sizing:border-box; }
+        .side-panel { background:var(--panel); border:1px solid rgba(0,255,204,0.1); padding:15px; display:flex; flex-direction:column; overflow:hidden; }
+        .module-title { font-size:12px; color:var(--neon); font-weight:bold; margin-bottom:12px; border-left:3px solid var(--neon); padding-left:8px; display:flex; justify-content:space-between; align-items:center; }
+        .stat-card { background:rgba(255,255,255,0.03); padding:12px; border-radius:4px; margin-bottom:10px; border:1px solid rgba(255,255,255,0.05); }
+        .stat-val { font-size:22px; color:var(--neon); font-weight:bold; font-family:monospace; }
+        input { width:100%; background:#1a2333; border:1px solid #333; color:#fff; padding:8px; margin-bottom:6px; border-radius:4px; box-sizing:border-box; }
+        button { width:100%; padding:10px; font-weight:bold; cursor:pointer; border:none; border-radius:4px; transition:0.3s; margin-top:5px; }
+        .btn-buy { background:var(--profit); color:#000; }
+        .btn-sell { background:var(--loss); color:#fff; }
+        button:hover { filter:brightness(1.2); box-shadow:0 0 10px rgba(0,255,204,0.2); }
+        .stock-tag { display:inline-block; padding:4px 10px; border:1px solid var(--neon); color:var(--neon); margin:3px; cursor:pointer; font-size:11px; border-radius:2px; }
+        .stock-tag:hover { background:var(--neon); color:#000; }
+        #main-3d { width:100%; height:100%; background: radial-gradient(circle at center, #162436 0%, #0b1423 100%); }
+        .scroll-area { flex-grow:1; overflow-y:auto; scrollbar-width:none; }
+        table { width:100%; font-size:11px; border-collapse:collapse; }
+        th { text-align:left; opacity:0.5; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:5px; }
+        td { padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.05); }
+    </style>
+</head>
+<body>
+    <div class="dashboard">
+        <div class="side-panel">
+            <div class="module-title">
+                <span>SYSTEM HUD</span>
+                <span onclick="logout()" style="color:var(--loss); cursor:pointer; font-size:10px;">[ 退出登录 ]</span>
+            </div>
+            <div class="stat-card">
+                <div style="font-size:11px; opacity:0.6">TOTAL ASSETS</div>
+                <div id="total-equity" class="stat-val">0.00</div>
+            </div>
+            <div class="stat-card">
+                <div style="font-size:11px; opacity:0.6">CASH BALANCE</div>
+                <div id="cash-balance" style="font-size:18px; font-weight:bold;">¥ 1,000,000.00</div>
+            </div>
+            <div class="module-title">TRADE COMMAND</div>
+            <div class="stat-card">
+                <input type="text" id="t-name" placeholder="名称">
+                <input type="text" id="t-symbol" placeholder="代码">
+                <div style="display:flex; gap:5px;">
+                    <input type="number" id="t-price" step="0.01" placeholder="单价">
+                    <input type="number" id="t-qty" placeholder="数量">
+                </div>
+                <input type="date" id="t-date">
+                <button class="btn-buy" onclick="submitTrade('BUY')">执行买入 (BUY)</button>
+                <button class="btn-sell" onclick="submitTrade('SELL')">执行卖出 (SELL)</button>
+            </div>
+            <div class="module-title">ANALYSIS SELECTOR</div>
+            <div id="stock-tags-list" class="scroll-area"></div>
+        </div>
+
+        <div id="main-3d"></div>
+
+        <div class="side-panel">
+            <div class="module-title">REAL-TIME PORTFOLIO</div>
+            <div class="scroll-area">
+	    <div class="module-title" style="margin-top:20px; color:#ffcc00;">AI INSIGHT (第一梯队)</div>
+	    <div id="ai-advice" class="stat-card" style="font-size:11px; line-height:1.6; border-color:#ffcc0044; height:200px; overflow-y:auto;">
+    		<div style="color:#aaa;">正在分析互联网前15名企业及AI龙头...</div>
+	    </div>
+                <table id="portfolio-table">
+                    <thead><tr><th>标的</th><th>持仓/成本</th><th style="text-align:right;">现价/市值</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const chart = echarts.init(document.getElementById('main-3d'));
+
+        async function loadDashboard() {
+            try {
+                const res = await fetch('/api/portfolio');
+                if (res.status === 401) { window.location.href = '/login.html'; return; }
+                const data = await res.json();
+                renderUI(data);
+            } catch (e) { console.error("数据同步失败"); }
+        }
+
+        function renderUI({ portfolio, livePrices, balance }) {
+            let stockMktValue = 0, tableHtml = '', tagsHtml = '';
+            const cash = parseFloat(balance || 0);
+
+            portfolio.forEach(p => {
+                const current = livePrices[p.symbol] || 0;
+                const mktVal = p.total_qty * current;
+                stockMktValue += mktVal;
+                const isProfit = current >= p.avg_cost;
+
+                tableHtml += `<tr>
+                    <td><b>${p.stock_name}</b><br/><span style="opacity:0.5">${p.symbol}</span></td>
+                    <td>${p.total_qty}<br/><span style="opacity:0.4">@${parseFloat(p.avg_cost).toFixed(2)}</span></td>
+                    <td style="text-align:right;">
+                        <span style="color:${isProfit?'#00ff88':'#ff3366'}">${current.toFixed(2)}</span><br/>
+                        <b>${mktVal.toLocaleString()}</b>
+                    </td>
+                </tr>`;
+                tagsHtml += `<span class="stock-tag" onclick="loadStock3D('${p.symbol}', '${p.stock_name}')">${p.stock_name}</span>`;
+            });
+
+            document.getElementById('portfolio-table').querySelector('tbody').innerHTML = tableHtml;
+            document.getElementById('stock-tags-list').innerHTML = tagsHtml;
+            document.getElementById('cash-balance').innerText = `¥ ${cash.toLocaleString(undefined, {minimumFractionDigits:2})}`;
+            document.getElementById('total-equity').innerText = (stockMktValue + cash).toLocaleString(undefined, {minimumFractionDigits:2});
+        }
+
+        async function submitTrade(action) {
+            const payload = {
+                symbol: document.getElementById('t-symbol').value,
+                stock_name: document.getElementById('t-name').value,
+                price: parseFloat(document.getElementById('t-price').value),
+                qty: parseInt(document.getElementById('t-qty').value),
+                date: document.getElementById('t-date').value,
+                action: action
+            };
+            if(!payload.symbol || !payload.price || !payload.qty || !payload.date) return alert("请完整填写交易信息");
+
+            const res = await fetch('/api/trade/add', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            const result = await res.json();
+            if (res.ok) { alert('指令已执行'); loadDashboard(); } else { alert('失败: ' + result.error); }
+        }
+
+        async function logout() {
+            await fetch('/api/auth/logout', {method:'POST'});
+            window.location.href = '/login.html';
+        }
+
+        // 🛠️ 重点修正：优化 3D 比例
+        async function loadStock3D(symbol, name) {
+            try {
+                const res = await fetch(`/api/analysis/stock/${symbol}`);
+                const data = await res.json();
+                const seriesData = data.map(d => [d.date, d.qty, d.price, d.type]);
+
+                chart.setOption({
+                    title: { text: name + ' 交易行为调研', textStyle: {color: '#00ffcc', fontSize: 14}, left: 'center', top: 10 },
+                    tooltip: { formatter: (p) => `${p.value[0]}<br/>价格: ${p.value[2]}<br/>数量: ${p.value[1]}` },
+                    visualMap: {
+                        show: false,
+                        dimension: 3,
+                        categories: ['BUY', 'SELL'],
+                        inRange: { color: { 'BUY': '#00ff88', 'SELL': '#ff3366' } }
+                    },
+                    xAxis3D: { type: 'category', name: '日期', axisLabel: { color: '#888', fontSize: 10 } },
+                    yAxis3D: { type: 'value', name: '量', axisLabel: { color: '#888' } },
+                    zAxis3D: { type: 'value', name: '价', axisLabel: { color: '#00ffcc' } },
+                    grid3D: { 
+                        boxWidth: 100,  // 缩窄宽度
+                        boxHeight: 60,   // 降低高度
+                        boxDepth: 40,    // 大幅缩小深度，解决“巨型砖头”问题
+                        viewControl: { 
+                            autoRotate: true, 
+                            distance: 150, // 增加相机距离，使图表居中缩小
+                            alpha: 30, 
+                            beta: 40 
+                        },
+                        postEffect: { enable: true }
+                    },
+                    series: [{
+                        type: 'bar3D',
+                        data: seriesData,
+                        shading: 'lambert',
+                        barSize: [1.5, 1.5], // 限制柱体粗细，防止比例失衡
+                        label: { show: false }
+                    }]
+                }, true);
+            } catch (e) { console.error("3D加载失败"); }
+        }
+
+        window.onload = loadDashboard;
+        window.onresize = () => chart.resize();
+        setInterval(loadDashboard, 60000);
+    </script>
+</body>
+</html>

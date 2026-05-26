@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>OpenClaw AI Pro</title>
+    <script src="https://fastly.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <script src="https://fastly.jsdelivr.net/npm/echarts-gl@2.0.9/dist/echarts-gl.min.js"></script>
+    <style>
+        :root { --neon: #00ffcc; --bg: #0b1423; --panel: rgba(16, 22, 35, 0.95); --profit: #00ff88; --loss: #ff3366; --ai: #ffcc00; }
+        body, html { margin:0; height:100%; background:var(--bg); color:#fff; font-family:sans-serif; overflow:hidden; }
+        nav { background: rgba(0,0,0,0.5); padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--neon); height:50px; box-sizing:border-box; }
+        .dashboard { display:grid; grid-template-columns:350px 1fr 400px; height:calc(100vh - 50px); gap:10px; padding:10px; box-sizing:border-box; }
+        .side-panel { background:var(--panel); border:1px solid rgba(0,255,204,0.1); padding:15px; display:flex; flex-direction:column; overflow:hidden; }
+        .module-title { font-size:12px; color:var(--neon); font-weight:bold; margin-bottom:12px; border-left:3px solid var(--neon); padding-left:8px; display:flex; justify-content:space-between; }
+        .stat-card { background:rgba(255,255,255,0.03); padding:10px; border-radius:4px; margin-bottom:10px; border:1px solid rgba(255,255,255,0.05); }
+        .ai-card { border-left: 2px solid var(--ai); margin-bottom: 8px; padding: 5px 10px; background: rgba(255, 204, 0, 0.05); font-size:12px; }
+        input { width:100%; background:#1a2333; border:1px solid #333; color:#fff; padding:8px; margin-bottom:5px; border-radius:4px; box-sizing:border-box; }
+        button { width:100%; padding:10px; font-weight:bold; cursor:pointer; border:none; border-radius:4px; margin-top:5px; }
+        .stock-tag { display:inline-block; padding:4px 8px; border:1px solid var(--neon); color:var(--neon); margin:3px; cursor:pointer; font-size:11px; }
+        #main-3d { width:100%; height:100%; }
+        .scroll-area { flex-grow:1; overflow-y:auto; scrollbar-width:none; }
+        table { width:100%; font-size:11px; border-collapse:collapse; }
+        td, th { padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.05); text-align:left; }
+    </style>
+</head>
+<body>
+    <nav>
+        <div style="color:var(--neon); font-weight:bold; letter-spacing:1px;">OPENCLAW AI PRO</div>
+        <div style="font-size:13px;"><span id="u-name" style="color:#aaa; margin-right:15px;">加载中...</span><span onclick="logout()" style="color:var(--loss); cursor:pointer;">[退出系统]</span></div>
+    </nav>
+    <div class="dashboard">
+        <div class="side-panel">
+            <div class="module-title">ASSET HUD <span onclick="switchMode()" id="switch-btn" style="color:var(--ai); cursor:pointer;">[切换趋势]</span></div>
+            <div class="stat-card"><small style="opacity:0.5">TOTAL EQUITY</small><div id="total-equity" style="font-size:24px; color:var(--neon); font-weight:bold;">0.00</div></div>
+            <div class="stat-card"><small style="opacity:0.5">CASH</small><div id="cash-bal" style="font-size:16px;">¥ 0.00</div></div>
+            <div class="module-title">TRADE COMMAND</div>
+            <div class="stat-card">
+                <input id="t-name" placeholder="名称"><input id="t-symbol" placeholder="代码">
+                <div style="display:flex;gap:5px"><input id="t-price" placeholder="单价" type="number"><input id="t-qty" placeholder="数量" type="number"></div>
+                <input id="t-date" type="date"><button style="background:var(--neon)" onclick="trade('BUY')">执行买入指令</button>
+            </div>
+            <div class="module-title">SURVEY</div><div id="tags" class="scroll-area"></div>
+        </div>
+        <div id="main-3d"></div>
+        <div class="side-panel">
+            <div class="module-title">POSITIONS</div>
+            <div class="scroll-area" style="max-height:45%"><table id="p-table"><thead><tr><th>标的</th><th>持仓</th><th style="text-align:right">市值</th></tr></thead><tbody></tbody></table></div>
+            <div class="module-title" style="color:var(--ai); margin-top:15px">AI INSIGHTS</div>
+            <div id="ai-list" class="scroll-area"></div>
+        </div>
+    </div>
+    <script>
+        const chart = echarts.init(document.getElementById('main-3d'));
+        let isTrend = false;
+
+        async function load() {
+            const res = await fetch('/api/portfolio');
+            if(res.status===401) { location.href='/login.html'; return; }
+            const d = await res.json();
+            document.getElementById('u-name').innerText = `用户: ${d.username}`;
+            renderUI(d);
+            loadAI();
+            if(isTrend) renderTrend();
+        }
+
+        function renderUI(d) {
+            let mkt = 0; let tHtml = ''; let gHtml = '';
+            d.portfolio.forEach(p => {
+                const cur = d.livePrices[p.symbol] || 0; mkt += p.total_qty * cur;
+                tHtml += `<tr><td>${p.stock_name}<br/><small>${p.symbol}</small></td><td>${p.total_qty}</td><td style="text-align:right">${(p.total_qty*cur).toFixed(0)}</td></tr>`;
+                gHtml += `<span class="stock-tag" onclick="load3D('${p.symbol}','${p.stock_name}')">${p.stock_name}</span>`;
+            });
+            document.getElementById('p-table').querySelector('tbody').innerHTML = tHtml;
+            document.getElementById('tags').innerHTML = gHtml;
+            document.getElementById('cash-bal').innerText = `¥ ${parseFloat(d.balance).toLocaleString()}`;
+            document.getElementById('total-equity').innerText = (mkt + parseFloat(d.balance)).toLocaleString();
+        }
+
+        async function renderTrend() {
+            const res = await fetch('/api/analysis/equity-trend');
+            const data = await res.json();
+            chart.setOption({
+                title: { text: '资产净值趋势', textStyle:{color:'#ffcc00'}, left:'center' },
+                xAxis3D: { type: 'category', name: '日期' }, yAxis3D: { type: 'value', show:false }, zAxis3D: { type: 'value' },
+                grid3D: { boxWidth:100, boxHeight:60, boxDepth:20, viewControl:{autoRotate:true} },
+                series: [{ type:'bar3D', data:data, shading:'lambert', itemStyle:{color:'#ffcc00'} }]
+            }, true);
+        }
+
+        async function load3D(s, n) {
+            isTrend = false;
+            const res = await fetch(`/api/analysis/stock/${s}`);
+            const d = await res.json();
+            chart.setOption({
+                title: { text: n + ' 轨迹', textStyle:{color:'#00ffcc'}, left:'center' },
+                xAxis3D: { type:'category' }, yAxis3D: { type:'value' }, zAxis3D: { type:'value' },
+                grid3D: { viewControl:{autoRotate:true} },
+                series: [{ type:'bar3D', data:d.map(x=>[x.date, x.qty, x.price]), shading:'lambert' }]
+            }, true);
+        }
+
+        async function loadAI() {
+            const res = await fetch('/api/ai/insight');
+            const d = await res.json();
+            document.getElementById('ai-list').innerHTML = d.map(s => `<div class="ai-card"><b>${s.name}</b> <span style="color:var(--ai)">${s.price}</span><br/><small>${s.tag}</small></div>`).join('');
+        }
+
+        function switchMode() {
+            isTrend = !isTrend;
+            document.getElementById('switch-btn').innerText = isTrend ? '[返回分析]' : '[切换趋势]';
+            if(isTrend) renderTrend(); else chart.clear();
+        }
+
+        async function trade(a) {
+            const body = { symbol:document.getElementById('t-symbol').value, stock_name:document.getElementById('t-name').value, price:document.getElementById('t-price').value, qty:document.getElementById('t-qty').value, date:document.getElementById('t-date').value || new Date().toISOString().split('T')[0], action:a };
+            const res = await fetch('/api/trade/add', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+            if(res.ok) { alert('指令下达'); load(); } else alert('失败');
+        }
+
+        async function logout() { await fetch('/api/auth/logout',{method:'POST'}); location.href='/login.html'; }
+
+        window.onload = load;
+        setInterval(load, 60000);
+    </script>
+</body>
+</html>

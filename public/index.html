@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>OpenClaw AI Pro | 智能量化座舱</title>
+    <script src="https://fastly.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <script src="https://fastly.jsdelivr.net/npm/echarts-gl@2.0.9/dist/echarts-gl.min.js"></script>
+    <style>
+        :root { --neon: #00ffcc; --bg: #0b1423; --panel: rgba(16, 22, 35, 0.95); --profit: #00ff88; --loss: #ff3366; --ai: #ffcc00; }
+        body, html { margin:0; height:100%; background:var(--bg); color:#fff; font-family:'Segoe UI', sans-serif; overflow:hidden; }
+        nav { background: rgba(0,0,0,0.6); padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(0,255,204,0.3); height:50px; box-sizing:border-box; }
+        .dashboard { display:grid; grid-template-columns:350px 1fr 400px; height:calc(100vh - 50px); gap:10px; padding:10px; box-sizing:border-box; }
+        .side-panel { background:var(--panel); border:1px solid rgba(0,255,204,0.1); padding:15px; display:flex; flex-direction:column; overflow:hidden; backdrop-filter: blur(10px); }
+        .module-title { font-size:12px; color:var(--neon); font-weight:bold; margin-bottom:12px; border-left:3px solid var(--neon); padding-left:8px; display:flex; justify-content:space-between; text-transform: uppercase; }
+        .stat-card { background:rgba(255,255,255,0.03); padding:12px; border-radius:4px; margin-bottom:10px; border:1px solid rgba(255,255,255,0.05); }
+        .ai-card { border-left: 2px solid var(--ai); margin-bottom: 8px; padding: 8px; background: rgba(255, 204, 0, 0.05); font-size:12px; transition: background 0.2s; }
+        .ai-card:hover { background: rgba(255, 204, 0, 0.1); }
+        .ai-detail { animation: fadeIn 0.2s ease; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+        input { width:100%; background:#1a2333; border:1px solid #333; color:#fff; padding:8px; margin-bottom:5px; border-radius:4px; box-sizing:border-box; font-size:12px; }
+        button { width:100%; padding:10px; font-weight:bold; cursor:pointer; border:none; border-radius:4px; margin-top:5px; transition: 0.3s; }
+        button:hover { opacity: 0.8; }
+        .stock-tag { display:inline-block; padding:4px 10px; border:1px solid var(--neon); color:var(--neon); margin:3px; cursor:pointer; font-size:11px; border-radius:2px; }
+        .stock-tag:hover { background: rgba(0,255,204,0.1); }
+        #main-3d { width:100%; height:100%; background: radial-gradient(circle at center, #162436 0%, #0b1423 100%); }
+        .scroll-area { flex-grow:1; overflow-y:auto; scrollbar-width:none; }
+        .scroll-area::-webkit-scrollbar { display: none; }
+        table { width:100%; font-size:11px; border-collapse:collapse; }
+        td, th { padding:10px 0; border-bottom:1px solid rgba(255,255,255,0.05); text-align:left; }
+    </style>
+</head>
+<body>
+    <nav>
+        <div style="color:var(--neon); font-weight:bold; letter-spacing:2px; font-size:18px;">OPENCLAW AI PRO</div>
+        <div style="font-size:13px;">
+            <span id="u-name" style="color:#aaa; margin-right:15px; font-family:monospace;">ACCESSING...</span>
+            <span id="admin-link" style="display:none; color:var(--accent); cursor:pointer; border:1px solid var(--accent); padding:2px 8px; border-radius:3px; margin-right:8px;" onclick="location.href='/admin.html'">ADMIN</span>
+            <span onclick="logout()" style="color:var(--loss); cursor:pointer; border:1px solid var(--loss); padding:2px 8px; border-radius:3px;">LOGOUT</span>
+        </div>
+    </nav>
+
+    <div class="dashboard">
+        <div class="side-panel">
+            <div class="module-title">ASSET HUD <span onclick="switchMode()" id="switch-btn" style="color:var(--ai); cursor:pointer;">[ 切换个股分析 ]</span></div>
+            <div class="stat-card">
+                <small style="opacity:0.5; font-size:10px;">TOTAL EQUITY</small>
+                <div id="total-equity" style="font-size:26px; color:var(--neon); font-weight:bold; font-family:monospace;">0.00</div>
+            </div>
+            <div class="stat-card">
+                <small style="opacity:0.5; font-size:10px;">CASH AVAILABLE</small>
+                <div id="cash-bal" style="font-size:16px; font-family:monospace;">¥ 0.00</div>
+            </div>
+            <div class="module-title">TRADE COMMAND</div>
+            <div class="stat-card">
+                <input id="t-name" placeholder="标的名称">
+                <input id="t-symbol" placeholder="代码">
+                <div style="display:flex;gap:5px">
+                    <input id="t-price" placeholder="单价" type="number" step="0.01">
+                    <input id="t-qty" placeholder="数量" type="number">
+                </div>
+                <input id="t-date" type="date">
+                <button style="background:var(--neon); color:#000;" onclick="trade('BUY')">CONFIRM ORDER</button>
+            </div>
+            <div class="module-title">PORTFOLIO SELECTOR</div>
+            <div id="tags" class="scroll-area"></div>
+        </div>
+
+        <div id="main-3d"></div>
+
+        <div class="side-panel">
+            <div class="module-title">ACTIVE POSITIONS</div>
+            <div class="scroll-area" style="max-height:45%">
+                <table id="p-table">
+                    <thead><tr><th>SYMBOL</th><th>HOLDING</th><th style="text-align:right">VALUE</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+            <div class="module-title" style="color:var(--ai); margin-top:15px">AI MARKET INSIGHTS 
+                <span id="ai-refresh-time" style="color:#666; font-size:10px; font-weight:normal;"></span>
+            </div>
+            <div id="ai-list" class="scroll-area"></div>
+            <div class="module-title" style="color:var(--profit); margin-top:8px; font-size:11px;">AUTO TRADER
+                <span id="at-status" style="font-size:10px; font-weight:normal;"></span>
+            </div>
+            <div id="at-panel" style="font-size:10px;"></div>
+        </div>
+    </div>
+
+    <script>
+        const chart = echarts.init(document.getElementById('main-3d'));
+        let isTrend = true; // 默认显示 K 线全景
+
+        async function load() {
+            try {
+                const res = await fetch('/api/portfolio');
+                if(res.status===401) { location.href='/login.html'; return; }
+                const d = await res.json();
+                document.getElementById('u-name').innerText = `ID: ${d.username}`;
+                // 管理员显示ADMIN按钮
+                if (d.is_admin) document.getElementById('admin-link').style.display = 'inline';
+                renderUI(d);
+                loadAI();
+                loadATConfig();
+                renderKline(); // 启动默认 K 线图
+            } catch(e) { console.error(e); }
+        }
+
+        function renderUI(d) {
+            let mkt = 0; let tHtml = ''; let gHtml = '';
+            const cash = parseFloat(d.balance || 0);
+            if (d.portfolio && d.portfolio.length > 0) {
+                d.portfolio.forEach(p => {
+                    const cur = d.livePrices[p.symbol] || 0; 
+                    const val = p.total_qty * cur;
+                    mkt += val;
+                    tHtml += `<tr>
+                        <td><b>${p.stock_name}</b><br/><small style="color:#666">${p.symbol}</small></td>
+                        <td>${p.total_qty}<br/><small>@${parseFloat(p.avg_cost).toFixed(2)}</small></td>
+                        <td style="text-align:right; font-family:monospace;"><b>${val.toLocaleString()}</b></td>
+                    </tr>`;
+                    gHtml += `<span class="stock-tag" onclick="load3D('${p.symbol}','${p.stock_name}')">${p.stock_name}</span>`;
+                });
+            } else {
+                tHtml = '<tr><td colspan="3" style="text-align:center; opacity:0.3; padding:20px;">暂无持仓</td></tr>';
+            }
+            document.getElementById('p-table').querySelector('tbody').innerHTML = tHtml;
+            document.getElementById('tags').innerHTML = gHtml;
+            document.getElementById('cash-bal').innerText = `¥ ${cash.toLocaleString(undefined, {minimumFractionDigits:2})}`;
+            document.getElementById('total-equity').innerText = (mkt + cash).toLocaleString(undefined, {minimumFractionDigits:2});
+        }
+
+        async function renderKline() {
+            try {
+                const res = await fetch('/api/analysis/equity-trend');
+                const data = await res.json();
+                // data: [[date, open, high, low, close], ...]
+                const dates = data.map(d => d[0]);
+                const ohlc = data.map(d => [d[1], d[2], d[3], d[4]]);
+                const vols = data.map(d => Math.round(Math.abs(d[4] - d[1]) * 3));
+                chart.setOption({
+                    title: { text: '股票现值全景均势', textStyle:{color:'#ffcc00', fontSize:16}, left:'center', top: 10 },
+                    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+                    xAxis: { type: 'category', data: dates, axisLabel: { color: '#888', fontSize: 10 } },
+                    yAxis: { type: 'value', name: '市值 (¥)', axisLabel: { color: '#aaa' }, splitLine: { lineStyle: { color: '#1a2333' } } },
+                    grid: { left: '8%', right: '8%', top: '18%', bottom: '15%' },
+                    dataZoom: [{ type: 'inside', xAxisIndex: 0 }, { type: 'slider', xAxisIndex: 0, bottom: 10, height: 20, borderColor: '#333', backgroundColor: '#1a2333', fillerColor: 'rgba(0,255,204,0.1)' }],
+                    series: [{
+                        type: 'candlestick',
+                        data: ohlc,
+                        itemStyle: {
+                            color: '#ff3366',
+                            color0: '#00ff88',
+                            borderColor: '#ff3366',
+                            borderColor0: '#00ff88'
+                        }
+                    }]
+                }, true);
+            } catch(e) { console.error(e); }
+        }
+
+        async function load3D(s, n) {
+            isTrend = false;
+            document.getElementById('switch-btn').innerText = '[ 切换总趋势 ]';
+            try {
+                const res = await fetch(`/api/analysis/stock/${s}`);
+                const d = await res.json();
+                chart.setOption({
+                    title: { text: n + ' 交易轨迹分析', textStyle:{color:'#00ffcc'}, left:'center', top: 10 },
+                    xAxis3D: { type:'category', name: '时间' },
+                    yAxis3D: { type:'value', name: '数量' },
+                    zAxis3D: { type:'value', name: '成交价' },
+                    grid3D: { 
+                        boxWidth: 120, 
+                        boxHeight: 60, 
+                        boxDepth: 40, 
+                        viewControl: { autoRotate: true, distance: 180 } 
+                    },
+                    series: [{ 
+                        type:'bar3D', 
+                        data: d.map(x=>[x.date, x.qty, x.price]), 
+                        shading:'lambert',
+                        barSize: 1.2
+                    }]
+                }, true);
+            } catch(e) {}
+        }
+
+        let aiInsights = [];
+
+        async function loadAI() {
+            try {
+                const res = await fetch('/api/ai/insight');
+                const d = await res.json();
+                aiInsights = d;
+                renderAI();
+                document.getElementById('ai-refresh-time').innerText = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+            } catch(e) { console.error(e); }
+        }
+
+        function renderAI() {
+            if (!aiInsights || aiInsights.length === 0) {
+                document.getElementById('ai-list').innerHTML = '<div style="text-align:center;opacity:0.3;padding:20px;font-size:12px;">暂无监测数据</div>';
+                return;
+            }
+            document.getElementById('ai-list').innerHTML = aiInsights.map((s, idx) => {
+                const signal = s.signal || { rating: '未知', color: '#555', signals: '', score: 0 };
+                const strength = s.relativeStrength || { level: '', icon: '' };
+                const expanded = idx === 0 ? ' expanded' : '';
+                return `
+                    <div class="ai-card" onclick="toggleAIDetail(${idx})" style="cursor:pointer;">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <div>
+                                <b>${s.name}</b>
+                                <span style="font-size:10px; opacity:0.5; display:block;">${s.sector || ''}</span>
+                            </div>
+                            <div style="text-align:right;">
+                                <div style="font-size:16px; font-weight:bold; font-family:monospace; color:${s.changePct >= 0 ? 'var(--profit)' : 'var(--loss)'}">
+                                    ${s.price}
+                                </div>
+                                <div style="font-size:11px; color:${s.changePct >= 0 ? 'var(--profit)' : 'var(--loss)'}">
+                                    ${s.change}
+                                </div>
+                            </div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:6px; margin-top:6px;">
+                            <span style="background:${signal.color}; color:#000; padding:2px 6px; border-radius:2px; font-size:10px; font-weight:bold;">
+                                ${signal.rating}
+                            </span>
+                            <span style="font-size:10px; opacity:0.7;">${strength.icon} ${strength.level}</span>
+                            <span style="margin-left:auto; font-size:10px; color:#555;">${s.status} ${s.symbol}</span>
+                        </div>
+                        <div style="margin-top:4px; font-size:10px; opacity:0.5;">
+                            ${s.summary ? s.summary.slice(0, 50) + '...' : (s.tag || '')}
+                        </div>
+                        <div id="ai-detail-${idx}" class="ai-detail" style="display:none; margin-top:8px; border-top:1px solid rgba(255,204,0,0.15); padding-top:6px;">
+                            <table style="width:100%; font-size:10px;">
+                                ${(s.detailRows || []).map(r => `
+                                    <tr>
+                                        <td style="opacity:0.6; width:60px;">${r.label}</td>
+                                        <td style="text-align:right; font-weight:${r.bold ? 'bold' : 'normal'}; color:${r.color || '#ccc'}; font-family:monospace;">${r.value}</td>
+                                    </tr>
+                                `).join('')}
+                            </table>
+                            ${s.signal && s.signal.signals ? `<div style="margin-top:4px; font-size:10px; color:var(--ai);">${s.signal.signals}</div>` : ''}
+                            ${s.signal && s.signal.reasons ? `<div style="font-size:9px; opacity:0.5; margin-top:2px;">${s.signal.reasons.join(' | ')}</div>` : ''}
+                            <div style="font-size:10px; margin-top:4px; opacity:0.6; border-left:2px solid var(--ai); padding-left:6px;">${s.summary || s.tag || ''}</div>
+                        </div>
+                    </div>`;
+            }).join('');
+        }
+
+        function toggleAIDetail(idx) {
+            const el = document.getElementById('ai-detail-' + idx);
+            if (!el) return;
+            const isShowing = el.style.display === 'block';
+            el.style.display = isShowing ? 'none' : 'block';
+        }
+
+        // ========== 自动交易控制 ==========
+
+        async function loadATConfig() {
+            try {
+                const res = await fetch('/api/auto-trade/config');
+                atConfig = await res.json();
+                renderAT();
+            } catch(e) { console.error(e); }
+        }
+
+        async function toggleAT() {
+            if (!atConfig) return;
+            const newVal = atConfig.enabled ? 0 : 1;
+            const res = await fetch('/api/auto-trade/config', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ enabled: newVal })
+            });
+            atConfig = await res.json();
+            renderAT();
+        }
+
+        async function updateATParam(field, value) {
+            const body = {};
+            body[field] = value;
+            const res = await fetch('/api/auto-trade/config', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify(body)
+            });
+            atConfig = await res.json();
+            renderAT();
+        }
+
+        function renderAT() {
+            if (!atConfig) {
+                document.getElementById('at-panel').innerHTML = '<span style="opacity:0.3;">加载中...</span>';
+                return;
+            }
+            const on = atConfig.enabled;
+            document.getElementById('at-status').innerHTML = on 
+                ? '<span style="color:var(--profit);">● 运行中</span>' 
+                : '<span style="color:#666;">○ 已关闭</span>';
+            
+            document.getElementById('at-panel').innerHTML = `
+                <div style="display:flex; gap:4px; margin-bottom:6px;">
+                    <span onclick="toggleAT()" style="flex:1; text-align:center; padding:4px; border-radius:3px; cursor:pointer; font-weight:bold; font-size:10px; background:${on ? 'var(--profit)' : '#333'}; color:${on ? '#000' : '#666'};">${on ? '⏹ 关闭' : '▶ 开启'}自动交易</span>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px;">
+                    <div><small style="opacity:0.5;">止盈</small><br><b style="color:var(--profit);">${atConfig.take_profit_pct}%</b></div>
+                    <div><small style="opacity:0.5;">止损</small><br><b style="color:var(--loss);">${atConfig.stop_loss_pct}%</b></div>
+                    <div><small style="opacity:0.5;">每笔买入</small><br><b style="font-family:monospace;">¥${parseFloat(atConfig.buy_per_order).toLocaleString()}</b></div>
+                    <div><small style="opacity:0.5;">间隔</small><br><b>${atConfig.min_interval_min}min</b></div>
+                </div>
+                <div style="display:flex; gap:4px; margin-top:6px; flex-wrap:wrap;">
+                    <span onclick="loadATLogs()" style="color:var(--neon); cursor:pointer; border:1px solid var(--neon); padding:2px 6px; border-radius:2px; font-size:9px;">📋 日志</span>
+                </div>
+                <div id="at-logs" style="margin-top:4px; font-size:9px; max-height:100px; overflow-y:auto;"></div>
+            `;
+        }
+
+        async function loadATLogs() {
+            try {
+                const res = await fetch('/api/auto-trade/logs?limit=15');
+                const logs = await res.json();
+                const el = document.getElementById('at-logs');
+                el.innerHTML = logs.slice(0, 10).map(l => {
+                    const emoji = l.action_type === 'BUY' ? '🟢' : '🔴';
+                    const statusEmoji = l.status === 'SUCCESS' ? '✅' : '❌';
+                    return `<div style="margin-bottom:2px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.03);">
+                        ${statusEmoji} ${emoji} ${l.stock_name || l.symbol} <span style="font-family:monospace;">${l.qty}股@¥${parseFloat(l.price).toFixed(2)}</span>
+                        <br><small style="opacity:0.4;">${l.reason ? l.reason.slice(0, 30) : ''} | ${new Date(l.created_at).toLocaleTimeString('zh-CN')}</small>
+                    </div>`;
+                }).join('');
+            } catch(e) {}
+        }
+
+        function switchMode() {
+            isTrend = !isTrend;
+            document.getElementById('switch-btn').innerText = isTrend ? '[ 返回个股分析 ]' : '[ 切换总趋势 ]';
+            if(isTrend) renderKline(); 
+            else {
+                chart.clear();
+                chart.setOption({ title: { text: '请选择下方标的查看3D轨迹', left:'center', top:'center', textStyle:{color:'#444'}}});
+            }
+        }
+
+        async function trade(a) {
+            const body = { 
+                symbol: document.getElementById('t-symbol').value, 
+                stock_name: document.getElementById('t-name').value, 
+                price: parseFloat(document.getElementById('t-price').value), 
+                qty: parseInt(document.getElementById('t-qty').value), 
+                date: document.getElementById('t-date').value || new Date().toISOString().split('T')[0], 
+                action: a 
+            };
+            if(!body.symbol || !body.price) return alert("请完整填写指令");
+            const res = await fetch('/api/trade/add', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+            if(res.ok) { alert('指令已下达'); load(); } else { const err = await res.json(); alert('执行失败: ' + err.error); }
+        }
+
+        async function logout() { 
+            if(confirm("确定退出座舱？")) {
+                await fetch('/api/auth/logout',{method:'POST'}); 
+                location.href='/login.html'; 
+            }
+        }
+
+        window.onload = load;
+        window.onresize = () => chart.resize();
+        setInterval(load, 60000);
+    </script>
+</body>
+</html>

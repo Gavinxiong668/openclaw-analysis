@@ -1,0 +1,23 @@
+/* 调整 Active Positions 高度 */
+.positions-panel,
+.asset-positions,
+.position-list {
+    height: 500px !important;
+    min-height: 400px !important;
+    max-height: 600px !important;
+    overflow-y: auto !important;
+}
+
+/* 调整表格显示 */
+.positions-table tbody {
+    display: block;
+    max-height: 450px;
+    overflow-y: auto;
+}
+
+.positions-table thead,
+.positions-table tbody tr {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+}

@@ -1,0 +1,158 @@
+const express = require('express');
+const mysql = require('mysql2/promise');
+const axios = require('axios');
+const iconv = require('iconv-lite');
+const bcrypt = require('bcryptjs');
+const session = require('express-session');
+
+const app = express();
+app.use(express.json());
+app.use(express.static('public'));
+
+app.use(session({
+    secret: 'openclaw_pro_secret_2026',
+    resave: false,
+    saveUninitialized: false,
+    cookie: { maxAge: 3600000 * 24 }
+}));
+
+const dbConfig = {
+    host: 'localhost',
+    user: 'root',
+    password: '$Jd09876', // <--- 修改此处
+    database: 'openclaw_db',
+    connectionLimit: 15
+};
+
+const pool = mysql.createPool(dbConfig);
+
+// 启动自检
+(async () => {
+    try {
+        const conn = await pool.getConnection();
+        console.log("✅ [DB] 数据库连接成功");
+        conn.release();
+    } catch (err) {
+        console.error("❌ [DB] 数据库连接失败:", err.message);
+        process.exit(1);
+    }
+})();
+
+// 行情抓取引擎
+async function fetchPrices(symbols) {
+    if (!symbols || symbols.length === 0) return {};
+    const query = symbols.map(s => {
+        const c = s.toString().trim();
+        if (c.length === 5) return `r_hk${c}`;
+        if (c.startsWith('60') || c.startsWith('68')) return `sh${c}`;
+        return `sz${c}`;
+    }).join(',');
+    try {
+        const res = await axios.get(`http://qt.gtimg.cn/q=${query}&_=${Date.now()}`, { responseType: 'arraybuffer', timeout: 5000 });
+        const data = iconv.decode(res.data, 'gbk');
+        const results = {};
+        data.split(';').forEach(line => {
+            const parts = line.split('~');
+            if (parts.length > 3) {
+                const rawCode = parts[0].split('=')[0].split('_').pop().replace(/hk|sh|sz/g, '');
+                results[rawCode] = parseFloat(parts[3]);
+            }
+        });
+        return results;
+    } catch (e) { return {}; }
+}
+
+// --- 路由部分 ---
+
+// 注册：默认需审批
+app.post('/api/auth/register', async (req, res) => {
+    const { username, password } = req.body;
+    try {
+        const hashed = await bcrypt.hash(password, 10);
+        await pool.query('INSERT INTO users (username, password, balance, is_approved) VALUES (?, ?, 1000000, 0)', [username, hashed]);
+        res.json({ success: true });
+    } catch (e) { res.status(400).json({ error: '用户码已存在' }); }
+});
+
+// 登录：增加审计拦截
+app.post('/api/auth/login', async (req, res) => {
+    const { username, password } = req.body;
+    const [rows] = await pool.query('SELECT * FROM users WHERE username = ?', [username]);
+    if (rows.length && await bcrypt.compare(password, rows[0].password)) {
+        if (rows[0].is_approved !== 1) return res.status(403).json({ error: '账号待审计确认中' });
+        req.session.userId = rows[0].id;
+        req.session.username = rows[0].username;
+        res.json({ success: true });
+    } else { res.status(401).json({ error: '凭证无效' }); }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+    req.session.destroy();
+    res.json({ success: true });
+});
+
+// 资产结算
+app.get('/api/portfolio', async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    const [uRows] = await pool.query('SELECT balance, username FROM users WHERE id = ?', [req.session.userId]);
+    const [pRows] = await pool.query(`SELECT symbol, stock_name, SUM(CASE WHEN action_type='BUY' THEN qty ELSE -qty END) as total_qty, AVG(CASE WHEN action_type='BUY' THEN price ELSE NULL END) as avg_cost FROM trade_logs WHERE user_id = ? GROUP BY symbol, stock_name HAVING total_qty > 0`, [req.session.userId]);
+    const livePrices = await fetchPrices(pRows.map(p => p.symbol));
+    res.json({ username: uRows[0].username, balance: uRows[0].balance, portfolio: pRows, livePrices });
+});
+
+// 资产趋势数据 (3D)
+app.get('/api/analysis/equity-trend', async (req, res) => {
+    if (!req.session.userId) return res.status(401).send();
+    const [rows] = await pool.query(`SELECT DATE(trade_date) as date, SUM(CASE WHEN action_type='BUY' THEN -price*qty ELSE price*qty END) as flow FROM trade_logs WHERE user_id = ? GROUP BY DATE(trade_date) ORDER BY date ASC`, [req.session.userId]);
+    let bal = 1000000;
+    const trend = rows.map(r => {
+        bal += parseFloat(r.flow);
+        return [r.date.toISOString().split('T')[0], 0, bal];
+    });
+    res.json(trend);
+});
+
+// 交易与 AI
+app.post('/api/trade/add', async (req, res) => {
+    if (!req.session.userId) return res.status(401).send();
+    const { symbol, stock_name, action, price, qty, date } = req.body;
+    const cost = price * qty;
+    const conn = await pool.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [u] = await conn.query('SELECT balance FROM users WHERE id = ?', [req.session.userId]);
+        if(action==='BUY' && u[0].balance < cost) throw new Error('余额不足');
+        await conn.query(`UPDATE users SET balance = balance ${action==='BUY'?'-':'+'} ? WHERE id = ?`, [cost, req.session.userId]);
+        await conn.query('INSERT INTO trade_logs (user_id, symbol, stock_name, action_type, price, qty, trade_date) VALUES (?,?,?,?,?,?,?)', [req.session.userId, symbol, stock_name, action, price, qty, date]);
+        await conn.commit();
+        res.json({ success: true });
+    } catch(e) { await conn.rollback(); res.status(400).json({ error: e.message }); } finally { conn.release(); }
+});
+
+app.get('/api/ai/insight', async (req, res) => {
+    const [stocks] = await pool.query('SELECT * FROM industry_watch');
+    const prices = await fetchPrices(stocks.map(s => s.symbol));
+    res.json(stocks.map(s => ({ name: s.name, tag: s.ai_tag, price: prices[s.symbol] || 'N/A' })));
+});
+
+app.get('/api/analysis/stock/:symbol', async (req, res) => {
+    const [rows] = await pool.query('SELECT trade_date as date, price, qty, action_type as type FROM trade_logs WHERE user_id = ? AND symbol = ?', [req.session.userId, req.params.symbol]);
+    res.json(rows);
+});
+
+// 止盈止损巡检 (每分钟)
+setInterval(async () => {
+    try {
+        const [pos] = await pool.query(`SELECT user_id, symbol, stock_name, SUM(CASE WHEN action_type='BUY' THEN qty ELSE -qty END) as q, AVG(CASE WHEN action_type='BUY' THEN price ELSE NULL END) as cost FROM trade_logs GROUP BY user_id, symbol HAVING q > 0`);
+        if(!pos.length) return;
+        const prices = await fetchPrices(pos.map(p => p.symbol));
+        for(let p of pos){
+            const cur = prices[p.symbol];
+            if(!cur) continue;
+            const ratio = (cur - p.cost) / p.cost;
+            if(ratio <= -0.10 || ratio >= 0.15) console.log(`🤖 策略触发: ${p.stock_name} @ ${cur}`);
+        }
+    } catch(e){}
+}, 60000);
+
+app.listen(3000, () => console.log('🚀 OpenClaw AI Engine v2.0 Online'));
